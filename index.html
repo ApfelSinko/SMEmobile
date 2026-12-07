@@ -125,11 +125,43 @@
       font-size: 12px;
       opacity: 0.9;
     }
-    .math-node {
+    .math-node-wrap {
       position: absolute;
       pointer-events: auto;
+      display: inline-block;
+    }
+    .node-controls {
+      position: absolute;
+      top: -28px;
+      left: 0;
+      display: none;
+      gap: 4px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 4px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+      z-index: 10;
+    }
+    .math-node-wrap:focus-within .node-controls,
+    .math-node-wrap.selected .node-controls { display: flex; }
+    .node-ctrl-btn {
+      min-width: 24px !important;
+      min-height: 22px !important;
+      padding: 1px 6px !important;
+      font-size: 13px !important;
+      line-height: 1;
+      border: none;
+      background: transparent;
+      color: var(--text);
+    }
+    .node-drag { cursor: grab; touch-action: none; }
+    .node-dup { color: var(--accent); }
+    .node-del { color: #ef4444; }
+    .math-node {
       min-width: 60px;
       min-height: 32px;
+      width: max-content;
       padding: 6px 10px;
       font-size: 20px;
       font-family: "Cambria Math", "Times New Roman", serif;
@@ -140,7 +172,7 @@
       outline: none;
       user-select: text;
       -webkit-user-select: text;
-      white-space: pre-wrap;
+      white-space: nowrap;
     }
     .math-node:focus {
       border-color: var(--accent);
@@ -151,6 +183,10 @@
     .frac > span:last-child { padding: 0 4px; }
     .matrix { display: inline-table; vertical-align: middle; border-left: 2px solid currentColor; border-right: 2px solid currentColor; border-radius: 6px; padding: 2px 6px; margin: 0 4px; }
     .matrix td { padding: 2px 6px; text-align: center; min-width: 18px; }
+    .sys-wrap { display: inline-flex; align-items: stretch; vertical-align: middle; margin: 0 4px; }
+    .sys-brace { width: 14px; flex-shrink: 0; stroke: currentColor; fill: none; }
+    .sys-table { border-collapse: collapse; }
+    .sys-table td { padding: 2px 6px; text-align: left; }
     @media (max-width: 768px) {
       .toolbar-row, .toolbar-bottom {
         flex-wrap: nowrap;
@@ -161,6 +197,8 @@
       }
       .toolbar-row::-webkit-scrollbar, .toolbar-bottom::-webkit-scrollbar { display: none; }
       button { min-height: 40px; min-width: 40px; font-size: 15px; padding: 6px 10px; }
+      .node-ctrl-btn { min-height: 30px !important; min-width: 32px !important; font-size: 15px !important; }
+      .node-controls { top: -36px; }
       .status-bar { bottom: 60px; font-size: 11px; }
     }
   </style>
@@ -247,6 +285,7 @@
     </div>
   </div>
   <script>
+    const STORAGE_KEY = 'math_board_state_v1';
     const canvas = document.getElementById('canvas');
     const ctx = canvas.getContext('2d');
     const nodesLayer = document.getElementById('nodes-layer');
@@ -260,6 +299,20 @@
     let lastPinchDist = null;
     let lastPanPos = null;
     let activeNode = null;
+    let saveTimer = null;
+
+    function scheduleSave() {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        const nodes = [...nodesLayer.querySelectorAll('.math-node-wrap')].map(wrap => ({
+          x: parseFloat(wrap.style.left) || 0,
+          y: parseFloat(wrap.style.top) || 0,
+          html: wrap.querySelector('.math-node').innerHTML
+        }));
+        const data = { cam, strokes, nodes, dark: document.body.classList.contains('dark') };
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+      }, 250);
+    }
 
     function resize() {
       canvas.width = window.innerWidth * devicePixelRatio;
@@ -308,28 +361,74 @@
       ctx.restore();
       updateStatus();
     }
+    function createMathNode(wx, wy, initialHtml = '', autoFocus = true) {
+      const wrap = document.createElement('div');
+      wrap.className = 'math-node-wrap';
+      wrap.style.left = wx + 'px';
+      wrap.style.top = wy + 'px';
 
-    function createMathNode(wx, wy) {
+      const controls = document.createElement('div');
+      controls.className = 'node-controls';
+      controls.innerHTML = '<button class="node-ctrl-btn node-drag" title="Переместить">✥</button><button class="node-ctrl-btn node-dup" title="Дублировать">⧉</button><button class="node-ctrl-btn node-del" title="Удалить">✕</button>';
+
       const div = document.createElement('div');
       div.className = 'math-node';
       div.contentEditable = 'true';
-      div.style.left = wx + 'px';
-      div.style.top = wy + 'px';
+      if (initialHtml) div.innerHTML = initialHtml;
+      div.addEventListener('input', scheduleSave);
+
+      const dragBtn = controls.querySelector('.node-drag');
+      let dragState = null;
+      dragBtn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        dragBtn.setPointerCapture(e.pointerId);
+        dragState = { sx: e.clientX, sy: e.clientY, ox: parseFloat(wrap.style.left), oy: parseFloat(wrap.style.top) };
+      });
+      dragBtn.addEventListener('pointermove', (e) => {
+        if (!dragState) return;
+        wrap.style.left = (dragState.ox + (e.clientX - dragState.sx) / cam.scale) + 'px';
+        wrap.style.top = (dragState.oy + (e.clientY - dragState.sy) / cam.scale) + 'px';
+      });
+      dragBtn.addEventListener('pointerup', () => { dragState = null; scheduleSave(); });
+
+      controls.querySelector('.node-dup').addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        createMathNode(parseFloat(wrap.style.left) + 24, parseFloat(wrap.style.top) + 24, div.innerHTML, true);
+        scheduleSave();
+      });
+
+      controls.querySelector('.node-del').addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        if (activeNode === div) activeNode = null;
+        wrap.remove();
+        scheduleSave();
+      });
+
       div.addEventListener('focus', () => {
+        document.querySelectorAll('.math-node-wrap').forEach(n => n.classList.remove('selected'));
+        wrap.classList.add('selected');
         activeNode = div;
         if (window.innerWidth <= 768) {
-          const rect = div.getBoundingClientRect();
+          const rect = wrap.getBoundingClientRect();
           if (rect.top > window.innerHeight * 0.45) {
             cam.y -= (rect.top - window.innerHeight * 0.3);
             render();
+            scheduleSave();
           }
         }
       });
-      nodesLayer.appendChild(div);
-      setTimeout(() => div.focus(), 10);
+
+      wrap.append(controls, div);
+      nodesLayer.appendChild(wrap);
+      if (autoFocus) setTimeout(() => div.focus(), 10);
       return div;
     }
+
     canvas.addEventListener('pointerdown', (e) => {
+      document.querySelectorAll('.math-node-wrap').forEach(n => n.classList.remove('selected'));
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (activePointers.size === 2) {
         const pts = [...activePointers.values()];
@@ -342,6 +441,7 @@
       } else if (tool === 'text') {
         const wp = screenToWorld(e.clientX, e.clientY);
         createMathNode(wp.x, wp.y);
+        scheduleSave();
       } else if (tool === 'pen' || tool === 'marker') {
         const wp = screenToWorld(e.clientX, e.clientY);
         currentStroke = { type: tool, points: [wp] };
@@ -350,7 +450,6 @@
         eraseAt(screenToWorld(e.clientX, e.clientY));
       }
     });
-
     canvas.addEventListener('pointermove', (e) => {
       if (!activePointers.has(e.pointerId)) return;
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -380,7 +479,13 @@
       }
     });
 
-    const endPointer = (e) => { activePointers.delete(e.pointerId); if (activePointers.size < 2) lastPinchDist = null; currentStroke = null; lastPanPos = null; };
+    const endPointer = (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) lastPinchDist = null;
+      if (currentStroke || lastPanPos) scheduleSave();
+      currentStroke = null;
+      lastPanPos = null;
+    };
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
     canvas.addEventListener('wheel', (e) => {
@@ -391,11 +496,13 @@
       cam.y = e.clientY - (e.clientY - cam.y) * (newScale / cam.scale);
       cam.scale = newScale;
       render();
+      scheduleSave();
     }, { passive: false });
 
     function eraseAt(wp) {
       strokes = strokes.filter(s => !s.points.some(p => Math.hypot(p.x - wp.x, p.y - wp.y) < 18 / cam.scale));
       render();
+      scheduleSave();
     }
 
     document.querySelectorAll('#tools-group button[data-tool]').forEach(btn => {
@@ -406,6 +513,7 @@
       });
     });
 
+    const braceSvg = '<svg class="sys-brace" viewBox="0 0 16 100" preserveAspectRatio="none"><path d="M14,2 C7,2 7,8 7,16 L7,42 C7,47 3,50 1,50 C3,50 7,53 7,58 L7,84 C7,92 7,98 14,98" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
     const templates = {
       frac: '<span class="frac"><span contenteditable="true">a</span><span contenteditable="true">b</span></span>&nbsp;',
       sup: '<span>x</span><sup>n</sup>&nbsp;', sub: '<span>x</span><sub>i</sub>&nbsp;',
@@ -413,7 +521,7 @@
       sum: '∑<sub>i=1</sub><sup>n</sup>&nbsp;', prod: '∏<sub>i=1</sub><sup>n</sup>&nbsp;',
       ubrace: '<span class="frac"><span>a + b</span><span style="border:none;font-size:12px;">⎵ снизу</span></span>&nbsp;',
       obrace: '<span class="frac"><span style="border:none;font-size:12px;">⎴ сверху</span><span style="border:none;">a + b</span></span>&nbsp;',
-      sys: '<table class="matrix" style="border-right:none;border-radius:10px 0 0 10px;"><tr><td>x + y = 1</td></tr><tr><td>x - y = 0</td></tr></table>&nbsp;',
+      sys: `<span class="sys-wrap">${braceSvg}<table class="sys-table"><tr><td>x + y = 1</td></tr><tr><td>x - y = 0</td></tr></table></span>&nbsp;`,
       mat: '<table class="matrix"><tr><td>1</td><td>0</td></tr><tr><td>0</td><td>1</td></tr></table>&nbsp;',
       det: '<table class="matrix" style="border-radius:0;"><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>&nbsp;',
       comb: 'C<sub>n</sub><sup>k</sup>&nbsp;', perm: 'A<sub>n</sub><sup>k</sup>&nbsp;'
@@ -421,42 +529,65 @@
 
     let tapStart = null;
     const toolbarTop = document.getElementById('toolbar-top');
-
-    toolbarTop.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) {
-        e.preventDefault();
-        tapStart = { x: e.clientX, y: e.clientY };
-      }
-    });
-
+    toolbarTop.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) { e.preventDefault(); tapStart = { x: e.clientX, y: e.clientY }; } });
     toolbarTop.addEventListener('pointerup', (e) => {
       const btn = e.target.closest('button');
       if (!btn || !tapStart) return;
       const moved = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y);
       tapStart = null;
       if (moved > 8) return;
-
-      if (!activeNode) {
+      if (!activeNode || !activeNode.isConnected) {
         const center = screenToWorld(window.innerWidth / 2, window.innerHeight / 3);
         activeNode = createMathNode(center.x, center.y);
       }
       activeNode.focus();
-      const html = btn.dataset.tpl ? templates[btn.dataset.tpl] : btn.dataset.ins;
-      document.execCommand('insertHTML', false, html);
+      document.execCommand('insertHTML', false, btn.dataset.tpl ? templates[btn.dataset.tpl] : btn.dataset.ins);
+      scheduleSave();
     });
-
     toolbarTop.addEventListener('pointercancel', () => { tapStart = null; });
 
     const getTable = () => window.getSelection()?.anchorNode?.parentElement?.closest('table');
-    document.getElementById('btn-add-row').onclick = () => { const t = getTable(); if (t) { const r = t.insertRow(); for (let i = 0; i < t.rows[0].cells.length; i++) r.insertCell().textContent = '0'; } };
-    document.getElementById('btn-del-row').onclick = () => { const t = getTable(); if (t && t.rows.length > 1) t.deleteRow(-1); };
-    document.getElementById('btn-add-col').onclick = () => { const t = getTable(); if (t) [...t.rows].forEach(r => r.insertCell().textContent = '0'); };
-    document.getElementById('btn-del-col').onclick = () => { const t = getTable(); if (t && t.rows[0].cells.length > 1) [...t.rows].forEach(r => r.deleteCell(-1)); };
-    document.getElementById('btn-undo-stroke').onclick = () => { strokes.pop(); render(); };
-    document.getElementById('btn-center').onclick = () => { cam = { x: 0, y: 0, scale: 1 }; render(); };
-    document.getElementById('btn-theme').onclick = () => { document.body.classList.toggle('dark'); render(); };
-    document.getElementById('btn-clear').onclick = () => { strokes = []; nodesLayer.innerHTML = ''; render(); };
-    document.getElementById('btn-png').onclick = () => { const a = document.createElement('a'); a.download = 'board.png'; a.href = canvas.toDataURL(); a.click(); };
+    document.getElementById('btn-add-row').onclick = () => { const t = getTable(); if (t) { const r = t.insertRow(); for (let i = 0; i < t.rows[0].cells.length; i++) r.insertCell().textContent = '0'; scheduleSave(); } };
+    document.getElementById('btn-del-row').onclick = () => { const t = getTable(); if (t && t.rows.length > 1) { t.deleteRow(-1); scheduleSave(); } };
+    document.getElementById('btn-add-col').onclick = () => { const t = getTable(); if (t) { [...t.rows].forEach(r => r.insertCell().textContent = '0'); scheduleSave(); } };
+    document.getElementById('btn-del-col').onclick = () => { const t = getTable(); if (t && t.rows[0].cells.length > 1) { [...t.rows].forEach(r => r.deleteCell(-1)); scheduleSave(); } };
+    document.getElementById('btn-undo-stroke').onclick = () => { strokes.pop(); render(); scheduleSave(); };
+    document.getElementById('btn-center').onclick = () => { cam = { x: 0, y: 0, scale: 1 }; render(); scheduleSave(); };
+    document.getElementById('btn-theme').onclick = () => { document.body.classList.toggle('dark'); render(); scheduleSave(); };
+    document.getElementById('btn-clear').onclick = () => { strokes = []; nodesLayer.innerHTML = ''; activeNode = null; localStorage.removeItem(STORAGE_KEY); render(); };
+
+    document.getElementById('btn-png').onclick = () => {
+      const w = window.innerWidth, h = window.innerHeight;
+      const out = document.createElement('canvas');
+      out.width = w * devicePixelRatio; out.height = h * devicePixelRatio;
+      const octx = out.getContext('2d');
+      octx.fillStyle = getComputedStyle(document.body).getPropertyValue('--bg');
+      octx.fillRect(0, 0, out.width, out.height);
+      octx.drawImage(canvas, 0, 0);
+
+      const clone = nodesLayer.cloneNode(true);
+      clone.querySelectorAll('.node-controls').forEach(el => el.remove());
+      const styles = document.querySelector('style').innerHTML;
+      const textColor = getComputedStyle(document.body).getPropertyValue('--text');
+      const svg = `<svg xmlns="http://w3.org" width="${w}" height="${h}"><foreignObject width="100%" height="100%"><div xmlns="http://w3.org" style="color:${textColor};font-family:serif;"><style>${styles}</style>${clone.outerHTML}</div></foreignObject></svg>`;
+      const img = new Image();
+      img.onload = () => {
+        octx.scale(devicePixelRatio, devicePixelRatio);
+        octx.drawImage(img, 0, 0);
+        const a = document.createElement('a'); a.download = 'board.png'; a.href = out.toDataURL('image/png'); a.click();
+      };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    };
+
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (saved) {
+        if (saved.dark) document.body.classList.add('dark');
+        if (saved.cam) cam = saved.cam;
+        if (saved.strokes) strokes = saved.strokes;
+        if (saved.nodes) saved.nodes.forEach(n => createMathNode(n.x, n.y, n.html, false));
+      }
+    } catch (e) {}
 
     resize();
   </script>
