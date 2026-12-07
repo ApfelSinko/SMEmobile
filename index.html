@@ -156,6 +156,7 @@
         flex-wrap: nowrap;
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
+        touch-action: pan-x;
         scrollbar-width: none;
       }
       .toolbar-row::-webkit-scrollbar, .toolbar-bottom::-webkit-scrollbar { display: none; }
@@ -418,15 +419,33 @@
       comb: 'C<sub>n</sub><sup>k</sup>&nbsp;', perm: 'A<sub>n</sub><sup>k</sup>&nbsp;'
     };
 
-    document.getElementById('toolbar-top').addEventListener('pointerdown', (e) => {
+    let tapStart = null;
+    const toolbarTop = document.getElementById('toolbar-top');
+
+    toolbarTop.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) {
+        e.preventDefault();
+        tapStart = { x: e.clientX, y: e.clientY };
+      }
+    });
+
+    toolbarTop.addEventListener('pointerup', (e) => {
       const btn = e.target.closest('button');
-      if (!btn) return;
-      e.preventDefault();
-      if (!activeNode) activeNode = createMathNode(screenToWorld(window.innerWidth / 2, window.innerHeight / 3).x, screenToWorld(window.innerWidth / 2, window.innerHeight / 3).y);
+      if (!btn || !tapStart) return;
+      const moved = Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y);
+      tapStart = null;
+      if (moved > 8) return;
+
+      if (!activeNode) {
+        const center = screenToWorld(window.innerWidth / 2, window.innerHeight / 3);
+        activeNode = createMathNode(center.x, center.y);
+      }
       activeNode.focus();
       const html = btn.dataset.tpl ? templates[btn.dataset.tpl] : btn.dataset.ins;
       document.execCommand('insertHTML', false, html);
     });
+
+    toolbarTop.addEventListener('pointercancel', () => { tapStart = null; });
 
     const getTable = () => window.getSelection()?.anchorNode?.parentElement?.closest('table');
     document.getElementById('btn-add-row').onclick = () => { const t = getTable(); if (t) { const r = t.insertRow(); for (let i = 0; i < t.rows[0].cells.length; i++) r.insertCell().textContent = '0'; } };
